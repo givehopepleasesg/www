@@ -4,14 +4,21 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GIVE HOPE PLEASE | Accounts Portal</title>
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     * { box-sizing: border-box; }
     body { font-family: Arial, sans-serif; background: #fff; color: #333; margin: 0; padding: 25px 16px; }
     .container { max-width: 1300px; margin: auto; }
     h1, h2 { color: #d97732; }
     .panel { max-width: 440px; margin: 45px auto; padding: 30px; border: 1px solid #ddd; border-radius: 10px; text-align: center; }
-    #status { margin-top: 20px; line-height: 1.6; overflow-wrap: anywhere; }
+    .login-field { display: flex; flex-direction: column; gap: 7px; text-align: left; margin: 16px 0; }
+    .login-field label { font-size: 13px; color: #555; font-weight: bold; }
+    .login-field input { padding: 11px; border: 1px solid #ccc; border-radius: 6px; font-size: 15px; width: 100%; }
+    .login-actions { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .login-actions button { width: 100%; padding: 11px 14px; font-size: 14px; }
+    #otpStep { display: none; margin-top: 18px; padding-top: 18px; border-top: 1px solid #eee; }
+    #status { margin-top: 20px; line-height: 1.6; overflow-wrap: anywhere; font-size: 14px; color: #555; }
+    #status.error { color: #b42318; }
+    #status.success { color: #16803c; }
     #dashboard { display: none; }
     .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px; margin-bottom: 25px; }
     .topbar-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
@@ -65,9 +72,30 @@
   <div class="panel" id="loginPanel">
     <h2>GIVE HOPE PLEASE</h2>
     <h3>Private Admin Portal</h3>
-    <p>Sign in with your authorised Google account.</p>
-    <center><div id="googleButton"></div></center>
-    <div id="status">Please sign in to continue.</div>
+    <p>Enter your authorised email to receive a 6-digit sign-in passcode.</p>
+
+    <div class="login-field">
+      <label for="loginEmail">Authorised Email</label>
+      <input type="email" id="loginEmail" placeholder="name@example.org" autocomplete="email"
+        onkeydown="if(event.key === 'Enter') requestPasscode()">
+    </div>
+    <div class="login-actions">
+      <button type="button" id="sendCodeButton" onclick="requestPasscode()">Send 6-Digit Passcode</button>
+    </div>
+
+    <div id="otpStep">
+      <div class="login-field">
+        <label for="loginCode">6-Digit Passcode</label>
+        <input type="text" id="loginCode" inputmode="numeric" maxlength="6" placeholder="123456" autocomplete="one-time-code"
+          onkeydown="if(event.key === 'Enter') verifyPasscode()">
+      </div>
+      <div class="login-actions">
+        <button type="button" id="verifyCodeButton" onclick="verifyPasscode()">Verify &amp; Sign In</button>
+        <button type="button" class="secondary-button" id="resendCodeButton" onclick="requestPasscode()">Resend Passcode</button>
+      </div>
+    </div>
+
+    <div id="status">Please enter your authorised email to continue.</div>
   </div>
 
   <div id="dashboard">
@@ -80,6 +108,7 @@
         <a class="button-link" href="https://script.google.com/macros/s/AKfycbwyEuDKZX8LATD6H3B6GjWwZOMfcUKOZSsANf-llyxvqmk_2BkN8eKToX_LcFzFzr6e/exec"
            target="_blank" rel="noopener noreferrer">Event Management</a>
         <button id="refreshButton" type="button" onclick="loadDashboard()">Refresh Dashboard</button>
+        <button id="signOutButton" type="button" class="secondary-button" onclick="signOut()">Sign Out</button>
       </div>
     </div>
 
@@ -154,7 +183,6 @@
   </div>
 </div>
 
-
 <div class="modal-backdrop" id="verifyModal" role="dialog" aria-modal="true" aria-labelledby="verifyModalTitle">
   <div class="modal">
     <h2 id="verifyModalTitle">Verify Payment</h2>
@@ -186,35 +214,61 @@
 <form id="backendForm" method="POST" target="backendFrame"
   action="https://script.google.com/macros/s/AKfycbz7_hTiOzMQ6bVr-1KNIYW_ncr_AeFvhbaKgGhue1zLlG8aFN-eC5TbqT0pWUuSQnhI/exec">
   <input type="hidden" name="action" id="requestAction">
-  <input type="hidden" name="idToken" id="idToken">
+  <input type="hidden" name="sessionToken" id="sessionToken">
   <input type="hidden" name="filters" id="filters">
   <input type="hidden" name="payload" id="payload">
 </form>
 
 <script>
-  const GOOGLE_CLIENT_ID = "143922334453-inujal8e47u39i6dqhokq2nhq7od1ee1.apps.googleusercontent.com";
-  let currentIdToken = null;
+  let currentSessionToken = null;
   let currentDonationRows = [];
+  let currentAccess = {};
   let donationBeingVerified = null;
 
   const statusBox = document.getElementById("status");
   const dashboardStatus = document.getElementById("dashboardStatus");
   const backendForm = document.getElementById("backendForm");
 
+  function setStatus(message, type) {
+    statusBox.textContent = message;
+    statusBox.className = type || "";
+  }
+
+  function setLoginButtonsEnabled(enabled) {
+    ["sendCodeButton", "verifyCodeButton", "resendCodeButton"].forEach(id => {
+      const btn = document.getElementById(id);
+      if (btn) btn.disabled = !enabled;
+    });
+  }
+
   window.addEventListener("message", function(event) {
     if (!event.origin.endsWith(".googleusercontent.com")) return;
     if (!event.data || !event.data.type) return;
     const result = event.data.result;
 
-    if (event.data.type === "GHP_AUTH_TEST_RESULT") {
+    if (event.data.type === "GHP_OTP_SENT") {
+      setLoginButtonsEnabled(true);
       if (result && result.success) {
+        document.getElementById("otpStep").style.display = "block";
+        document.getElementById("loginCode").value = "";
+        document.getElementById("loginCode").focus();
+        setStatus(result.message || "Passcode sent. Check your email inbox.", "success");
+      } else {
+        setStatus(result && result.message ? result.message : "Could not send passcode.", "error");
+      }
+    }
+
+    if (event.data.type === "GHP_AUTH_TEST_RESULT") {
+      setLoginButtonsEnabled(true);
+      if (result && result.success && result.sessionToken) {
+        currentSessionToken = result.sessionToken;
         document.getElementById("loginPanel").style.display = "none";
         document.getElementById("dashboard").style.display = "block";
         document.getElementById("userInfo").textContent =
           "Signed in: " + result.email + " | Role: " + result.role;
         loadDashboard();
       } else {
-        statusBox.textContent = result && result.message ? result.message : "Authentication failed.";
+        setStatus(result && result.message ? result.message : "Verification failed.", "error");
       }
     }
 
@@ -233,30 +287,52 @@
     }
   });
 
-  function handleGoogleSignIn(response) {
-    if (!response || !response.credential) {
-      statusBox.textContent = "Google sign-in did not return a token.";
-      return;
-    }
-    currentIdToken = response.credential;
-    statusBox.textContent = "Checking your authorisation...";
-    submitBackendRequest("authTest", {}, {});
-  }
-
   function submitBackendRequest(action, filters, payload) {
-    if (!currentIdToken) {
-      statusBox.textContent = "Please sign in again.";
-      return;
-    }
     document.getElementById("requestAction").value = action;
-    document.getElementById("idToken").value = currentIdToken;
+    document.getElementById("sessionToken").value = currentSessionToken || "";
     document.getElementById("filters").value = JSON.stringify(filters || {});
     document.getElementById("payload").value = JSON.stringify(payload || {});
     backendForm.submit();
   }
 
+  function requestPasscode() {
+    const email = document.getElementById("loginEmail").value.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setStatus("Please enter a valid email address.", "error");
+      document.getElementById("loginEmail").focus();
+      return;
+    }
+    setLoginButtonsEnabled(false);
+    setStatus("Sending 6-digit passcode...", "");
+    submitBackendRequest("requestCode", {}, { email: email });
+  }
+
+  function verifyPasscode() {
+    const email = document.getElementById("loginEmail").value.trim().toLowerCase();
+    const code = document.getElementById("loginCode").value.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setStatus("Please enter the 6-digit passcode from your email.", "error");
+      document.getElementById("loginCode").focus();
+      return;
+    }
+    setLoginButtonsEnabled(false);
+    setStatus("Verifying passcode...", "");
+    submitBackendRequest("verifyCode", {}, { email: email, code: code });
+  }
+
+  function signOut() {
+    currentSessionToken = null;
+    currentDonationRows = [];
+    currentAccess = {};
+    document.getElementById("loginCode").value = "";
+    document.getElementById("otpStep").style.display = "none";
+    document.getElementById("dashboard").style.display = "none";
+    document.getElementById("loginPanel").style.display = "block";
+    setStatus("You have signed out. Enter your email to sign in again.", "");
+  }
+
   function loadDashboard() {
-    if (!currentIdToken) return;
+    if (!currentSessionToken) return;
     const filters = {
       fromDate: document.getElementById("fromDate").value,
       toDate: document.getElementById("toDate").value,
@@ -291,7 +367,8 @@
   }
 
   function formatCurrency(value) {
-    return "S$" + Number(value || 0).toLocaleString("en-SG", {
+    if (value === null || value === undefined || value === "") return "—";
+    return "S$" + Number(value).toLocaleString("en-SG", {
       minimumFractionDigits: 2, maximumFractionDigits: 2
     });
   }
@@ -309,12 +386,13 @@
       return;
     }
     const summary = data.summary;
-    document.getElementById("donationCount").textContent = summary.donationCount || 0;
+    currentAccess = data.access || {};
+    document.getElementById("donationCount").textContent = summary.donationCount ?? 0;
     document.getElementById("declaredAmount").textContent = formatCurrency(summary.declaredAmount);
     document.getElementById("verifiedAmount").textContent = formatCurrency(summary.verifiedAmount);
-    document.getElementById("pendingVerification").textContent = summary.pendingVerification || 0;
-    document.getElementById("receiptsSent").textContent = summary.receiptsSent || 0;
-    document.getElementById("receiptsPending").textContent = summary.receiptsPending || 0;
+    document.getElementById("pendingVerification").textContent = summary.pendingVerification ?? "—";
+    document.getElementById("receiptsSent").textContent = summary.receiptsSent ?? 0;
+    document.getElementById("receiptsPending").textContent = summary.receiptsPending ?? "—";
     currentDonationRows = data.rows;
     renderDonationRows();
   }
@@ -361,7 +439,7 @@
         const paymentStatus = String(donation.paymentStatus || "").toLowerCase();
         const receiptStatus = String(donation.receiptStatus || "").toLowerCase();
 
-        if (paymentStatus !== "verified" && paymentStatus !== "rejected") {
+        if (currentAccess.canVerifyPayment !== false && paymentStatus !== "verified" && paymentStatus !== "rejected") {
           const verifyButton = document.createElement("button");
           verifyButton.type = "button";
           verifyButton.className = "small-button row-action";
@@ -370,7 +448,11 @@
           actionCell.appendChild(verifyButton);
         }
 
-        if (paymentStatus === "verified" && receiptStatus !== "sent") {
+        const canSend = receiptStatus === "failed"
+          ? currentAccess.canRetryReceiptEmail !== false
+          : currentAccess.canGenerateReceipt !== false;
+
+        if (canSend && paymentStatus === "verified" && receiptStatus !== "sent") {
           const receiptButton = document.createElement("button");
           receiptButton.type = "button";
           receiptButton.className = "small-button row-action";
@@ -414,7 +496,7 @@
     document.getElementById("verifyAmount").value = Number(donation.amount || 0).toFixed(2);
     document.getElementById("verifyDate").value =
       donation.paymentReceivedDate ? donation.paymentReceivedDate.substring(0, 10) : localToday;
-    document.getElementById("verifyRemarks").value = donation.remarks || "";
+    document.getElementById("verifyRemarks").value = donation.adminRemarks || "";
     document.getElementById("verifyModal").classList.add("open");
     document.getElementById("verifyAmount").focus();
   }
@@ -473,17 +555,6 @@
     dashboardStatus.textContent = "Generating and emailing receipt...";
     submitBackendRequest("receipt", {}, { donationId: donation.donationId });
   }
-
-  window.onload = function() {
-    google.accounts.id.initialize({
-      client_id: GOOGLE_CLIENT_ID,
-      callback: handleGoogleSignIn
-    });
-    google.accounts.id.renderButton(
-      document.getElementById("googleButton"),
-      { theme: "outline", size: "large", text: "signin_with" }
-    );
-  };
 </script>
 </body>
 </html>
